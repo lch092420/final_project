@@ -4,6 +4,12 @@ import platform as _platform
 import sys as _sys
 import glob as _glob
 from pathlib import Path
+
+# ── 부모 디렉토리(Final/) sys.path 추가 ── simulator, integrated_sim 등 분석 라이브러리 import용 ──
+_PARENT = Path(__file__).resolve().parent.parent
+if str(_PARENT) not in _sys.path:
+    _sys.path.insert(0, str(_PARENT))
+
 import matplotlib.pyplot as plt
 import matplotlib.font_manager as _fm
 from PIL import Image as _Image
@@ -57,6 +63,7 @@ st.set_page_config(
 from shared import ASSETS, image_to_base64
 import views.overview as v_overview
 import views.simulation as v_simulation
+import views.interactive_sim as v_interactive_sim
 import views.methodology as v_methodology
 import views.pitcher as v_pitcher          # noqa: F401  (사이드 이펙트용 임포트)
 import views.leiter as v_leiter
@@ -69,10 +76,6 @@ import views.ai_agent as v_ai_agent
 import views.conclusions as v_conclusions
 
 _APP_DIR = Path(__file__).resolve().parent
-_V5_OUTPUT_FILES = {
-    "Pareto": _APP_DIR / "output" / "pareto_summary.csv",
-    "Decision Leaderboard": _APP_DIR / "output" / "scenario_decision_leaderboard.csv",
-}
 
 # ── 전역 CSS ────────────────────────────────────────────────────────
 st.markdown("""
@@ -1652,6 +1655,7 @@ _PITCHER_PAGES = {"leiter", "webb", "garcia", "armstrong", "jackson"}
 VALID_PAGES = {
     "overview",
     "simulation",
+    "interactive_sim",
     "methodology",
     "leiter",
     "webb",
@@ -1682,7 +1686,7 @@ def _nav_btn(label, page_id):
 
 
 # ── 사이드바 ────────────────────────────────────────────────────────
-logo_path = ASSETS / "images" / "logo.png"
+logo_path = Path(__file__).resolve().parent / "assets" / "images" / "logo.png"
 
 with st.sidebar:
     if logo_path.exists():
@@ -1717,6 +1721,7 @@ with st.sidebar:
     st.markdown('<span class="sidebar-nav-section">Analysis</span>', unsafe_allow_html=True)
     _nav_btn("  Overview",    "overview")
     _nav_btn("  Simulation",  "simulation")
+    _nav_btn("  Interactive Simulation",  "interactive_sim")
 
     st.markdown('<div class="sidebar-divider"></div>', unsafe_allow_html=True)
     st.markdown('<span class="sidebar-nav-section">Motion Analysis</span>', unsafe_allow_html=True)
@@ -1730,10 +1735,6 @@ with st.sidebar:
         _nav_btn("  Armstrong", "armstrong")
         _nav_btn("  Jackson",   "jackson")
     _nav_btn("  Methodology", "methodology")
-
-    _missing_v5_outputs = [name for name, path in _V5_OUTPUT_FILES.items() if not path.exists()]
-    if _missing_v5_outputs:
-        st.warning("v5 출력 파일 누락: " + ", ".join(_missing_v5_outputs))
 
     st.markdown('<div class="sidebar-divider"></div>', unsafe_allow_html=True)
     st.markdown('<span class="sidebar-nav-section">Output</span>', unsafe_allow_html=True)
@@ -1787,6 +1788,8 @@ if page == "overview":
     v_overview.show()
 elif page == "simulation":
     v_simulation.show()
+elif page == "interactive_sim":
+    v_interactive_sim.show()
 elif page == "methodology":
     v_methodology.show()
 elif page == "leiter":

@@ -6,7 +6,6 @@ from shared import (
     kpi_card, page_hero, section_badges, finding_box,
     get_simulation_result, get_scenario_snapshots,
     get_simulation_batters, get_simulation_defaults,
-    get_live_scenario_results,
     fmt_pct, fmt_num,
 )
 from agent.tools import list_precomputed_scenarios
@@ -22,6 +21,7 @@ NAVY_SOFT = "#243A5E"
 CHART_GRAY = "#B8BDC7"
 CHART_MUTED = "#667085"
 CHART_GREEN = "#2F9E65"
+QUICK_SIM_RUNS = DEFAULT_SIM_RUNS
 
 SCENARIO_LABELS = {
     "Baseline 2025": "기준 시뮬레이션 (조정 없음)",
@@ -41,8 +41,7 @@ def _default_hitter_multipliers(player: str) -> dict[str, float]:
 def _scenario_type_label(source: str) -> str:
     labels = {
         "수동": "Manual",
-        "Pareto": "Pareto",
-        "Phase 8": "Phase 8",
+        "NSGA-II": "NSGA-II",
         "현재 시뮬레이션": "현재 시뮬레이션",
     }
     return labels.get(str(source), str(source))
@@ -52,11 +51,9 @@ def _render_source_legend() -> None:
     st.markdown(
         "<div style='margin: 2px 0 36px; font-size:12px; color:#94A3B8; line-height:1.65;'>"
         "시나리오 구분 &nbsp;:&nbsp; Manual — 사람이 직접 정한 실행 시나리오 &nbsp;·&nbsp; "
-        "Pareto — 머신러닝 잔차 모델 6차원 Pareto 최적화 후보 &nbsp;·&nbsp; "
-        "Phase 8 — 12차원 NSGA-II 시뮬레이션 직접 평가 (현실 권장 zone σ≤10%)<br>"
+        "NSGA-II — 12차원 σ 다목적 최적화 (Pareto front 50점에서 archetype 3종 도출, 현실 분포 σ ±10~15%)<br>"
         "컬럼 설명 &nbsp;:&nbsp; 기준 대비 개선승수 — 모든 구분이 동일한 통합 Markov 시뮬레이션 기준으로 계산 &nbsp;·&nbsp; "
-        "예측 흔들림 — 낮을수록 여러 모델이 비슷하게 평가한 안정적인 후보 &nbsp;·&nbsp; "
-        "σ 비용 — Phase 8 전용, 낮을수록 현실적으로 실행하기 쉬운 정책 조합"
+        "σ 비용 — 낮을수록 현실적으로 실행하기 쉬운 정책 조합 (4-5개 차원 동시 보강의 비현실성은 σ_norm으로 표시)"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -70,12 +67,9 @@ def _display_scenario_name(name: str) -> str:
 def _short_chart_label(name: str) -> str:
     text = _display_scenario_name(name)
     replacements = {
-        "Phase 8: 잔차 초과 달성 (σ=7.7%)": "P8\n잔차 초과",
-        "Phase 8: 잔차 만회 기준 (σ=8.1%)": "P8\n잔차 만회",
-        "Phase 8: 소폭 개선 (σ=6.0%)": "P8\n소폭 개선",
-        "공격적 (std=0.652)": "Pareto\n공격적",
-        "균형점 (std=0.205)": "Pareto\n균형점",
-        "보수적 (std=0.002)": "Pareto\n보수적",
+        "NSGA-II: 공격적 (Aggressive, σ=9.2%)": "NSGA\n공격적",
+        "NSGA-II: 균형 (Balanced, σ=8.2%)": "NSGA\n균형",
+        "NSGA-II: 보수적 (Conservative, σ=3.1%)": "NSGA\n보수적",
     }
     return replacements.get(text, text.replace(" ", "\n"))
 
@@ -256,7 +250,7 @@ def _render_decision_board(
         """
         <div class="glass-card">
             <div class="chart-title">시나리오 의사결정 후보</div>
-            <div class="chart-caption">수동 시나리오와 Pareto / Phase 8 후보를 같은 기준으로 비교합니다.</div>
+            <div class="chart-caption">수동 시나리오와 NSGA-II 다목적 최적화 후보를 같은 기준으로 비교합니다.</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -264,28 +258,10 @@ def _render_decision_board(
 
     leaderboard = pd.DataFrame(list_precomputed_scenarios()["scenarios"])
 
-    # Live sim으로 Phase 8 + baseline 재계산 (캐시됨)
-    baseline_W = 81.0
-    try:
-        live = get_live_scenario_results(str(RAW_DIR), n_sims=10)
-        if not leaderboard.empty:
-            baseline_W = live['baseline_W']
-            # baseline row
-            mask_base = leaderboard['key'] == 'manual_baseline'
-            if mask_base.any():
-                leaderboard.loc[mask_base, 'predicted_W'] = baseline_W
-                leaderboard.loc[mask_base, 'delta'] = 0.0
-            # Phase 8 + Pareto rows — 모두 동일한 baseline_W 기준으로 교체
-            for live_key in ['phase8_max', 'phase8_recovery', 'phase8_safe',
-                             'pareto_aggressive', 'pareto_balanced', 'pareto_conservative']:
-                if live_key not in live:
-                    continue
-                mask = leaderboard['key'] == live_key
-                if mask.any():
-                    leaderboard.loc[mask, 'predicted_W'] = live[live_key]['predicted_W']
-                    leaderboard.loc[mask, 'delta'] = live[live_key]['delta']
-    except Exception:
-        pass
+    # 후보 보드는 페이지 초기 렌더링을 막지 않도록 저장된 후보값을 우선 사용한다.
+    # 현재 Baseline을 직접 실행한 경우에는 아래 baseline_override 블록에서 기준값만 동기화한다.
+    baseline_W = 89.80
+    nsga_keys = ['nsga_aggressive', 'nsga_balanced', 'nsga_conservative']
 
     # 사용자가 기준 시뮬레이션을 직접 돌린 경우 → 그 결과를 baseline으로 덮어쓰고 delta 재계산
     if baseline_override is not None:
@@ -294,8 +270,7 @@ def _render_decision_board(
         if mask_base.any():
             leaderboard.loc[mask_base, 'predicted_W'] = baseline_W
             leaderboard.loc[mask_base, 'delta'] = 0.0
-        for live_key in ['phase8_max', 'phase8_recovery', 'phase8_safe',
-                         'pareto_aggressive', 'pareto_balanced', 'pareto_conservative']:
+        for live_key in nsga_keys:
             mask = leaderboard['key'] == live_key
             if mask.any():
                 abs_W = float(leaderboard.loc[mask, 'predicted_W'].iloc[0])
@@ -376,8 +351,8 @@ def _render_decision_board(
                     "구분_설명:N",
                     title="구분",
                     scale=alt.Scale(
-                        domain=["현재 시뮬레이션", "Manual", "Pareto", "Phase 8"],
-                        range=[RANGERS_RED_SOFT, CHART_GREEN, CHART_GRAY, NAVY_SOFT],
+                        domain=["현재 시뮬레이션", "Manual", "NSGA-II"],
+                        range=[RANGERS_RED_SOFT, CHART_GREEN, NAVY_SOFT],
                     ),
                 ),
                 tooltip=[
@@ -415,7 +390,7 @@ def show():
         "Simulation",
         "2025 TEX 시즌 시뮬레이션",
         "2025 텍사스 레인저스의 실제 시즌을 기준으로 주요 전력 변수 변화가 승수에 미치는 영향을 재구성합니다.<br>"
-        "Baseline 2025를 기준값으로 고정하고, 수동 시나리오와 Pareto / Phase 8 후보를 같은 기준으로 비교합니다.",
+        "Baseline 2025를 기준값으로 고정하고, 수동 시나리오와 NSGA-II 최적화 후보를 같은 기준으로 비교합니다.",
         [("Monte Carlo", "white"), ("Pythagorean Model", "white"), ("Scenario Compare", "white")],
     )
 
@@ -456,7 +431,7 @@ def show():
             "반복 실행 횟수",
             min_value=100,
             max_value=1000,
-            value=int(st.session_state.get("sim_runs", DEFAULT_SIM_RUNS)),
+            value=int(st.session_state.get("sim_runs", QUICK_SIM_RUNS)),
             step=100,
             key="simulation_runs_slider",
         )
@@ -468,7 +443,7 @@ def show():
         <div style="font-size:14px; line-height:1.85; color:#334155; padding:10px 6px 24px;">
         통합 시뮬레이션 엔진(integrated_sim) 사용 중 — 타자 Markov(simulator.py) + 투수 Markov(markov_pitching.py) +
         Phase 6-7' 메커니즘(하이 레버리지 패널티, closer 타이밍, 시기별 불펜 풀) 반영<br>
-        설정한 반복 횟수만큼 실행되며 완료까지 수 분이 걸릴 수 있습니다.
+        빠른 대화형 엔진으로 실행됩니다. 반복 횟수가 높을수록 안정적이지만 시간이 더 걸립니다.
         </div>
         """, unsafe_allow_html=True)
 
@@ -482,7 +457,23 @@ def show():
     if "simulation_result" not in st.session_state:
         st.session_state["simulation_result"] = None
         st.session_state["sim_scenario"] = scenario_keys[0]
-        st.session_state["sim_runs"] = DEFAULT_SIM_RUNS
+        st.session_state["sim_runs"] = QUICK_SIM_RUNS
+
+    if st.session_state.get("simulation_result") is None and RAW_DIR.exists():
+        try:
+            with st.spinner("기준 시뮬레이션 불러오는 중..."):
+                st.session_state["simulation_result"] = get_simulation_result(
+                    str(RAW_DIR),
+                    scenario_keys[0],
+                    QUICK_SIM_RUNS,
+                    fast_mode=True,
+                )
+                st.session_state["sim_scenario"] = scenario_keys[0]
+                st.session_state["sim_runs"] = QUICK_SIM_RUNS
+                st.session_state["sim_custom_stats"] = None
+                st.session_state["sim_custom_boosts"] = None
+        except Exception as exc:
+            st.warning(f"기준 시뮬레이션 자동 로딩 실패: {type(exc).__name__}: {exc}")
 
     if run_click:
         if not RAW_DIR.exists():
@@ -496,7 +487,7 @@ def show():
                     simulation_runs,
                     custom_stats=custom_stats,
                     custom_boosts=custom_boosts,
-                    fast_mode=False,
+                    fast_mode=True,
                 )
                 st.session_state["sim_scenario"] = selected_scenario
                 st.session_state["sim_runs"] = simulation_runs
@@ -515,7 +506,7 @@ def show():
     if result is None:
         finding_box(
             "아직 시뮬레이션을 실행하지 않았습니다.",
-            "상단에서 시나리오와 반복 횟수를 선택한 뒤 시뮬레이션 실행 버튼을 누르면 선택한 조건의 승수 분포와 월별 흐름이 계산됩니다.<br>아래에서는 Pareto / Phase 8 후보를 먼저 비교할 수 있습니다."
+            "상단에서 시나리오와 반복 횟수를 선택한 뒤 시뮬레이션 실행 버튼을 누르면 선택한 조건의 승수 분포와 월별 흐름이 계산됩니다.<br>아래에서는 NSGA-II 후보 archetype을 먼저 비교할 수 있습니다."
         )
         st.markdown(_HR, unsafe_allow_html=True)
         st.markdown("## 2. 후보 비교")
@@ -584,12 +575,11 @@ def show():
                 unsafe_allow_html=True,
             )
 
-    # 기준 시뮬 대비 증감량 — get_live_scenario_results 캐시 재활용 (추가 시뮬 없음)
+    # 기준 시뮬 대비 증감량 — 저장된 기준값으로 즉시 계산해 아래 섹션 렌더링을 막지 않는다.
     cur_scenario = st.session_state.get("sim_scenario", "Baseline 2025")
     if cur_scenario != "Baseline 2025":
         try:
-            live_cache  = get_live_scenario_results(str(RAW_DIR), n_sims=10)
-            base_mean   = live_cache.get("baseline_W")
+            base_mean   = 89.80
             cur_mean    = summary.get("mean")
             cur_over81  = summary.get("over_81_5")
             if base_mean is not None and cur_mean is not None:
@@ -814,7 +804,7 @@ def show():
             try:
                 with st.spinner("Baseline 2025 데이터 로딩 중..."):
                     base_result = get_simulation_result(
-                        str(RAW_DIR), "Baseline 2025", sim_runs_cmp, fast_mode=False
+                        str(RAW_DIR), "Baseline 2025", sim_runs_cmp, fast_mode=True
                     )
             except Exception as exc:
                 st.warning(f"Baseline 데이터 로딩 실패: {exc}")
@@ -832,13 +822,40 @@ def show():
                     if b_base is None or b_cur is None or b_base.empty or b_cur.empty:
                         st.info("타자 데이터가 없습니다.")
                     else:
-                        b_base_labeled = b_base.copy(); b_base_labeled["시나리오"] = "Baseline 2025"
-                        b_cur_labeled  = b_cur.copy();  b_cur_labeled["시나리오"]  = cur_scenario
+                        b_base_labeled = b_base.copy()
+                        b_cur_labeled = b_cur.copy()
+                        hitter_rename = {
+                            "player": "선수",
+                            "pa": "PA/시즌",
+                            "ops": "OPS",
+                            "sim_on_base": "OBP",
+                            "sim_hr": "HR/시즌",
+                            "sim_k": "K Rate",
+                        }
+                        b_base_labeled = b_base_labeled.rename(columns=hitter_rename)
+                        b_cur_labeled = b_cur_labeled.rename(columns=hitter_rename)
+                        b_base_labeled["시나리오"] = "Baseline 2025"
+                        b_cur_labeled["시나리오"] = cur_scenario
                         combined = pd.concat([b_base_labeled, b_cur_labeled], ignore_index=True)
+                        if "선수" not in combined.columns or "OPS" not in combined.columns:
+                            st.info("비교에 필요한 타자 컬럼이 없습니다.")
+                            return
                         hitter_names = b_base_labeled["선수"].drop_duplicates().tolist()
                         default_idx = hitter_names.index("Wyatt Langford") if "Wyatt Langford" in hitter_names else 0
                         selected_hitter = st.selectbox("선수 선택", hitter_names, index=default_idx)
                         hitter_compare = combined[combined["선수"] == selected_hitter].copy()
+                        hitter_tooltips = [
+                            alt.Tooltip("시나리오:N", title="시나리오"),
+                            alt.Tooltip("OPS:Q", title="OPS", format=".3f"),
+                        ]
+                        for col, title, fmt in [
+                            ("AVG", "타율", ".3f"),
+                            ("OBP", "출루율", ".3f"),
+                            ("SLG", "장타율", ".3f"),
+                            ("HR/시즌", "홈런/시즌", ".1f"),
+                        ]:
+                            if col in hitter_compare.columns:
+                                hitter_tooltips.append(alt.Tooltip(f"{col}:Q", title=title, format=fmt))
                         compare_chart = (
                             alt.Chart(hitter_compare)
                             .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
@@ -853,19 +870,12 @@ def show():
                                     ),
                                     legend=None,
                                 ),
-                                tooltip=[
-                                    alt.Tooltip("시나리오:N",  title="시나리오"),
-                                    alt.Tooltip("OPS:Q",      title="OPS",    format=".3f"),
-                                    alt.Tooltip("AVG:Q",      title="타율",   format=".3f"),
-                                    alt.Tooltip("OBP:Q",      title="출루율", format=".3f"),
-                                    alt.Tooltip("SLG:Q",      title="장타율", format=".3f"),
-                                    alt.Tooltip("HR/시즌:Q",  title="홈런/시즌", format=".1f"),
-                                ],
+                                tooltip=hitter_tooltips,
                             )
                             .properties(height=300)
                         )
                         st.altair_chart(compare_chart, use_container_width=True)
-                        show_cols = ["시나리오", "PA/시즌", "AVG", "OBP", "SLG", "OPS", "HR/시즌", "BB/시즌", "K/시즌"]
+                        show_cols = ["시나리오", "선수", "PA/시즌", "AVG", "OBP", "SLG", "OPS", "HR/시즌", "BB/시즌", "K/시즌", "K Rate"]
                         show_cols = [c for c in show_cols if c in hitter_compare.columns]
                         st.dataframe(hitter_compare[show_cols], use_container_width=True, hide_index=True)
 
@@ -873,13 +883,40 @@ def show():
                     if p_base is None or p_cur is None or p_base.empty or p_cur.empty:
                         st.info("투수 데이터가 없습니다.")
                     else:
-                        p_base_labeled = p_base.copy(); p_base_labeled["시나리오"] = "Baseline 2025"
-                        p_cur_labeled  = p_cur.copy();  p_cur_labeled["시나리오"]  = cur_scenario
+                        p_base_labeled = p_base.copy()
+                        p_cur_labeled = p_cur.copy()
+                        pitcher_rename = {
+                            "player": "투수",
+                            "sim_era": "ERA",
+                            "sim_whip": "WHIP",
+                            "sim_k9": "K/9",
+                            "sim_ip": "IP/시즌",
+                        }
+                        p_base_labeled = p_base_labeled.rename(columns=pitcher_rename)
+                        p_cur_labeled = p_cur_labeled.rename(columns=pitcher_rename)
+                        p_base_labeled["시나리오"] = "Baseline 2025"
+                        p_cur_labeled["시나리오"] = cur_scenario
                         combined = pd.concat([p_base_labeled, p_cur_labeled], ignore_index=True)
+                        if "투수" not in combined.columns or "ERA" not in combined.columns:
+                            st.info("비교에 필요한 투수 컬럼이 없습니다.")
+                            return
                         pitcher_names = p_base_labeled["투수"].drop_duplicates().tolist()
                         default_idx = pitcher_names.index("Nathan Eovaldi") if "Nathan Eovaldi" in pitcher_names else 0
                         selected_pitcher = st.selectbox("투수 선택", pitcher_names, index=default_idx)
                         pitcher_compare = combined[combined["투수"] == selected_pitcher].copy()
+                        pitcher_tooltips = [
+                            alt.Tooltip("시나리오:N", title="시나리오"),
+                            alt.Tooltip("ERA:Q", title="ERA", format=".2f"),
+                        ]
+                        for col, title, fmt in [
+                            ("WHIP", "WHIP", ".2f"),
+                            ("K%", "K%", ".3f"),
+                            ("BB%", "BB%", ".3f"),
+                            ("K/9", "K/9", ".1f"),
+                            ("IP/시즌", "IP/시즌", ".1f"),
+                        ]:
+                            if col in pitcher_compare.columns:
+                                pitcher_tooltips.append(alt.Tooltip(f"{col}:Q", title=title, format=fmt))
                         compare_chart = (
                             alt.Chart(pitcher_compare)
                             .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
@@ -894,18 +931,11 @@ def show():
                                     ),
                                     legend=None,
                                 ),
-                                tooltip=[
-                                    alt.Tooltip("시나리오:N", title="시나리오"),
-                                    alt.Tooltip("ERA:Q",     title="ERA",  format=".2f"),
-                                    alt.Tooltip("WHIP:Q",    title="WHIP", format=".2f"),
-                                    alt.Tooltip("K%:Q",      title="K%",   format=".3f"),
-                                    alt.Tooltip("BB%:Q",     title="BB%",  format=".3f"),
-                                    alt.Tooltip("IP/시즌:Q", title="IP/시즌", format=".1f"),
-                                ],
+                                tooltip=pitcher_tooltips,
                             )
                             .properties(height=300)
                         )
                         st.altair_chart(compare_chart, use_container_width=True)
-                        show_cols = ["시나리오", "IP/시즌", "ERA", "WHIP", "K%", "BB%", "HR/시즌", "BB/시즌"]
+                        show_cols = ["시나리오", "투수", "IP/시즌", "ERA", "WHIP", "K%", "BB%", "K/9", "HR/시즌", "BB/시즌"]
                         show_cols = [c for c in show_cols if c in pitcher_compare.columns]
                         st.dataframe(pitcher_compare[show_cols], use_container_width=True, hide_index=True)
